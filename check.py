@@ -4,78 +4,101 @@ import logging
 import time
 import argparse
 
-# --- PATH SETUP ---
+# --- 1. PORTABILITY SETUP ---
+# This finds the folder where this script lives, so it works on any computer.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_PATH = os.path.join(BASE_DIR, "Monitor.log")
 URLS_PATH = os.path.join(BASE_DIR, "urls.txt")
 
+# --- 2. LOGGING SETUP ---
 logging.basicConfig(
     level=logging.INFO,
     filename=LOG_PATH,
     format="%(asctime)s %(levelname)s %(message)s"
 )
 
-tg_token = os.getenv("TG_BOT_TOKEN")
-chat_id = os.getenv("TG_CHAT_ID")
+# --- 3. ENVIRONMENT VARIABLES ---
+# These must be set in your terminal or Crontab
+TG_TOKEN = os.getenv("TG_BOT_TOKEN")
+CHAT_ID = os.getenv("TG_CHAT_ID")
 
-# --- SPECIALISTS ---
-def send(message: str) -> None:
-    if not tg_token or not chat_id:
-        logging.error("Missing TG Token or Chat id")
+# --- 4. THE TELEGRAM SPECIALIST ---
+def send_telegram_alert(message: str) -> None:
+    if not TG_TOKEN or not CHAT_ID:
+        logging.error("Missing TG Token or Chat ID in Environment Variables.")
         return
-    url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
-    payload = {"chat_id": chat_id, "text": message}
+    
+    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
+    payload = {"chat_id": CHAT_ID, "text": message}
+    
     try:
-       
-        r = requests.post(url, data=payload, timeout=10) 
+        # Fixed the comma and added timeout to prevent hanging
+        r = requests.post(url, data=payload, timeout=10)
         if r.status_code != 200:
-            logging.error(f"Telegram failed: {r.status_code} {r.text}")
+            logging.error(f"Telegram API Error: {r.status_code} {r.text}")
     except Exception as e:
-        logging.error(f"Telegram exception as {e}")
+        logging.error(f"Failed to reach Telegram: {e}")
 
-def check_website(url, timeout_val=5): 
+# --- 5. THE MONITOR SPECIALIST ---
+def check_website(url, timeout_val=5):
     try:
         start = time.time()
-        response = requests.get(url, timeout=timeout_val)
-        status = response.status_code
+        # allow_redirects=True ensures we follow the site if it moves
+        response = requests.get(url, timeout=timeout_val, allow_redirects=True)
         duration = time.time() - start
-        
-        if status == 429:
-            msg = f" Warning Rate limited: {url} status: {status}"
-            logging.warning(msg)
-        elif status >= 400:
-            msg = f"Alert : {url} returned: {status}"
-            logging.warning(msg)
-            send(msg)
-        else:
-            msg = f"ok {url}-{status} - {duration:.2f}s"
-            logging.info(msg) 
-    except Exception as e:
-        msg = f"the site seems down: {url} and reason: {e}"
-        logging.error(msg)
-        send(msg)
+        status = response.status_code
 
-# --- MANAGER ---
+        if status >= 500:
+            msg = f"🔥 SERVER DOWN: {url} (Status: {status})"
+            logging.error(msg)
+            send_telegram_alert(msg)
+        elif status >= 400:
+            msg = f"⚠️ ALERT: {url} returned {status}"
+            logging.warning(msg)
+            send_telegram_alert(msg)
+        else:
+            # Everything is fine
+            logging.info(f"✅ OK: {url} | {status} | {duration:.2f}s")
+            
+    except requests.exceptions.Timeout:
+        msg = f"⏳ TIMEOUT: {url} failed to respond within {timeout_val}s"
+        logging.error(msg)
+        send_telegram_alert(msg)
+    except Exception as e:
+        # Catches DNS issues, SSL issues, or total connection failures
+        msg = f"❌ CRASH: {url} is unreachable. Reason: {type(e).__name__}"
+        logging.error(msg)
+        send_telegram_alert(msg)
+
+# --- 6. THE MANAGER (MAIN) ---
 def main():
-    parser = argparse.ArgumentParser(description="Monitor Pro")
-    parser.add_argument("--url", help="Check one url only")
-    parser.add_argument("--urls", default=URLS_PATH, help="Path to urls file")
-    parser.add_argument("--timeout", type=int, default=5, help="Timeout in seconds")
+    parser = argparse.ArgumentParser(description="Hasan's Professional Website Monitor")
+    
+    # CLI Options
+    parser.add_argument("--url", help="Check a single URL immediately")
+    parser.add_argument("--urls", default=URLS_PATH, help="Path to your URLs list file")
+    parser.add_argument("--timeout", type=int, default=5, help="Seconds to wait before timing out")
     
     args = parser.parse_args()
 
+    # Decision Logic
     if args.url:
-        print(f"Manual mode: Checking {args.url}")
+        print(f"🎯 Manual Mode: Testing single target: {args.url}")
         check_website(args.url, timeout_val=args.timeout)
+        print("Done. Check logs or Telegram for results.")
     else:
         if os.path.exists(args.urls):
-            print(f"Automatic mode: Checking {args.urls}")
+            print(f"🤖 Monitor Active: Using {args.urls}")
             with open(args.urls, "r") as f:
-                urls = [line.strip() for line in f if line.strip()]
-            for url in urls:
-                check_website(url, timeout_val=args.timeout)
+                targets = [line.strip() for line in f if line.strip()]
+            
+            print(f"🔍 Checking {len(targets)} targets...")
+            for target in targets:
+                check_website(target, timeout_val=args.timeout)
+            print("🏁 All checks finished.")
         else:
-            print(f"Error: {args.urls} file is missing")
+            print(f"❌ Error: The file '{args.urls}' was not found.")
 
+# --- 7. THE SECURITY GATE ---
 if __name__ == "__main__":
     main()
